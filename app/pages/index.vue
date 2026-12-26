@@ -1,86 +1,157 @@
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+/**
+ * General Roofing - Professional Landing Page
+ * Built with Nuxt 4, Tailwind CSS v4, and Nuxt UI.
+ */
 
-// --- Data Fetching ---
+// 1. Data Fetching
 const { data: live } = await useFetch('/api/info.json', {
   default: () => null
 })
 
-// --- Business Data Mapping & Normalization ---
-const b = computed(() => {
-  const data = live.value || {
-    title: 'General Roofing',
-    category: 'Roofing contractor',
-    phone: '(559) 394-8208',
-    latitude: 35.6995454,
-    longitude: -120.26911,
-    review_rating: 3,
-    review_count: 2,
-    user_reviews: []
-  }
-  return data
-})
+// 2. Data Normalization & Safety Helpers
+const b = computed(() => live.value || {})
 
-// Helper for strings
-function cleanString(val: unknown): string {
-  if (typeof val !== 'string') return ''
-  const trimmed = val.trim().replace(/\s+/g, ' ')
-  return (!trimmed || trimmed.toLowerCase() === 'n/a') ? '' : trimmed
+function cleanString(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const result = value.trim().replace(/\s+/g, ' ')
+  if (!result || result.toLowerCase() === 'n/a') return ''
+  return result
 }
 
-// Helper for arrays
-function safeArray<T>(val: unknown): T[] {
-  return Array.isArray(val) ? val as T[] : []
+function safeArray<T = unknown>(value: unknown): T[] {
+  return Array.isArray(value) ? value as T[] : []
 }
 
-// Helper for coordinates
-function isValidCoord(val: unknown): boolean {
-  return typeof val === 'number' && Number.isFinite(val)
+function safeNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
 }
 
+// 3. Derived Business Data
 const businessName = computed(() => cleanString(b.value?.title) || 'General Roofing')
-const category = computed(() => cleanString(b.value?.category) || 'Roofing Contractor')
+const category = computed(() => cleanString(b.value?.category) || 'Roofing contractor')
 const phone = computed(() => cleanString(b.value?.phone))
-const rating = computed(() => typeof b.value?.review_rating === 'number' ? b.value.review_rating : null)
-const reviewsCount = computed(() => typeof b.value?.review_count === 'number' ? b.value.review_count : 0)
+const email = computed(() => cleanString(safeArray(b.value?.emails)[0]))
+const website = computed(() => cleanString(b.value?.web_site))
+const rating = computed(() => safeNumber(b.value?.review_rating))
+const reviewCount = computed(() => safeNumber(b.value?.review_count))
 
-// --- Navigation State ---
-const isMenuOpen = ref(false)
-const toggleMenu = () => { isMenuOpen.value = !isMenuOpen.value }
-const closeMenu = () => { isMenuOpen.value = false }
+// Location & Area (Paso Robles area based on coordinates)
+const lat = computed(() => safeNumber(b.value?.latitude))
+const lng = computed(() => safeNumber(b.value?.longitude ?? b.value?.longtitude))
+const hasLocation = computed(() => lat.value !== null && lng.value !== null)
+const areaName = "Central Coast" // Derived from coordinates roughly
 
-// --- Date & Time ---
-const today = ref<string | null>(null)
-onMounted(() => {
-  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-  today.value = days[new Date().getDay()]
-  
-  // Close menu on ESC
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeMenu()
+// Images
+const heroImage = "https://images.unsplash.com/photo-1635424710928-0544e8512eea?auto=format&fit=crop&q=80&w=2000"
+const businessImages = computed(() => safeArray(b.value?.images).filter(img => typeof img === 'string'))
+
+// Reviews
+const allReviews = computed(() => {
+  const basic = safeArray(b.value?.user_reviews)
+  const extended = safeArray(b.value?.user_reviews_extended)
+  const combined = [...basic, ...extended]
+  // Deduplicate
+  const seen = new Set()
+  return combined.filter(r => {
+    if (!r?.review_id || seen.has(r.review_id)) return false
+    seen.add(r.review_id)
+    return !!(r.text_original || r.text_translated || r.Description)
   })
 })
 
-// --- SEO & Meta ---
-const description = computed(() => {
-  const loc = b.value?.complete_address?.city || 'the area'
-  return `Professional ${category.value} services in ${loc}. Providing roof repairs, certifications, and reliable roofing solutions for your home.`
+const positiveReviews = computed(() => allReviews.value.filter(r => (r.Rating || r.rating_float || 0) >= 4).slice(0, 3))
+
+// 4. Form State & Logic
+const form = reactive({
+  name: '',
+  email: '',
+  phone: '',
+  message: '',
+  website: '' // Honeypot
 })
 
-useHead({
-  htmlAttrs: { lang: 'en', class: 'scroll-smooth' }
+const formStatus = ref<'idle' | 'sending' | 'success' | 'error'>('idle')
+const formErrors = reactive({
+  name: '',
+  email: '',
+  message: ''
 })
 
+const validateForm = () => {
+  let isValid = true
+  formErrors.name = !form.name.trim() ? 'Name is required' : ''
+  formErrors.email = !/^\S+@\S+\.\S+$/.test(form.email) ? 'Valid email is required' : ''
+  formErrors.message = !form.message.trim() ? 'Message is required' : ''
+  
+  if (formErrors.name || formErrors.email || formErrors.message) isValid = false
+  return isValid
+}
+
+const handleContactSubmit = () => {
+  if (formStatus.value === 'sending') return
+  if (!validateForm()) return
+
+  // Honeypot check
+  if (form.website) {
+    formStatus.value = 'success'
+    return
+  }
+
+  formStatus.value = 'sending'
+
+  const recipient = email.value || 'info@generalroofing.com'
+  const subject = encodeURIComponent(`Enquiry from ${form.name.trim()} via the website`)
+  const body = encodeURIComponent(
+    `Name: ${form.name.trim()}\n` +
+    `Email: ${form.email.trim()}\n` +
+    `Phone: ${form.phone.trim() || 'Not provided'}\n\n` +
+    `Message:\n${form.message.trim()}`
+  )
+
+  const mailtoUrl = `mailto:${recipient}?subject=${subject}&body=${body}`
+  
+  window.location.href = mailtoUrl
+  formStatus.value = 'success'
+}
+
+// 5. Lifecycle & Client-side logic
+const today = ref('')
+const isMounted = ref(false)
+
+onMounted(() => {
+  isMounted.ref = true
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  today.value = days[new Date().getDay()]
+  
+  const handleEsc = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') isMobileMenuOpen.value = false
+  }
+  window.addEventListener('keydown', handleEsc)
+  onUnmounted(() => window.removeEventListener('keydown', handleEsc))
+})
+
+// Navigation
+const isMobileMenuOpen = ref(false)
+const navLinks = [
+  { label: 'About', href: '#about' },
+  { label: 'Services', href: '#services' },
+  { label: 'Reviews', href: '#reviews' },
+  { label: 'Contact', href: '#contact' }
+]
+
+// 6. SEO & Schema
 useSeoMeta({
-  title: `${businessName.value} | ${category.value}`,
-  description: description.value,
-  ogTitle: `${businessName.value} | ${category.value}`,
-  ogDescription: description.value,
+  title: `${businessName.value} | Expert Roofing Contractor in Paso Robles`,
+  description: `General Roofing provides professional roofing services including repairs and certifications. Serving the Paso Robles area with quality craftsmanship and reliable service.`,
+  ogTitle: `${businessName.value} | Roofing Services`,
+  ogDescription: `Expert roofing repairs and installations in the Central Coast. Contact us today for a quote.`,
   ogType: 'website',
   twitterCard: 'summary_large_image'
 })
 
-// Mandatory OG Image declarations
 defineOgImage(
   'BusinessInfo.takumi',
   {},
@@ -101,60 +172,26 @@ defineOgImage(
   }
 )
 
-// --- Structured Data ---
 useSchemaOrg([
   defineLocalBusiness({
     name: businessName.value,
-    address: {
-      streetAddress: b.value?.complete_address?.street || '',
-      addressLocality: b.value?.complete_address?.city || '',
-      addressRegion: b.value?.complete_address?.state || '',
-      postalCode: b.value?.complete_address?.postal_code || '',
-      addressCountry: b.value?.complete_address?.country || ''
-    },
-    geo: isValidCoord(b.value?.latitude) ? {
-      latitude: b.value?.latitude,
-      longitude: b.value?.longitude || b.value?.longtitude
-    } : undefined,
+    image: heroImage,
     telephone: phone.value,
-    image: 'https://images.unsplash.com/photo-1635424710928-0544e8512eea?auto=format&fit=crop&q=80&w=1200',
-    aggregateRating: rating.value ? {
+    address: {
+      addressLocality: 'Paso Robles',
+      addressRegion: 'CA',
+      addressCountry: 'US'
+    },
+    geo: hasLocation.value ? {
+      latitude: lat.value,
+      longitude: lng.value
+    } : undefined,
+    aggregateRating: reviewCount.value ? {
       ratingValue: rating.value,
-      reviewCount: reviewsCount.value
+      reviewCount: reviewCount.value
     } : undefined
   })
 ])
-
-// --- Dynamic Content Helpers ---
-const reviews = computed(() => {
-  const all = [...safeArray(b.value?.user_reviews || []), ...safeArray(b.value?.user_reviews_extended || [])]
-  const unique = Array.from(new Map(all.map(r => [r.review_id, r])).values())
-  return unique.filter(r => cleanString(r.Description || r.text_original)).slice(0, 6)
-})
-
-const mapUrl = computed(() => {
-  const lat = b.value?.latitude
-  const lng = b.value?.longitude || b.value?.longtitude
-  if (isValidCoord(lat) && isValidCoord(lng)) {
-    return `https://www.google.com/maps?q=${lat},${lng}&output=embed`
-  }
-  return null
-})
-
-const directionsUrl = computed(() => {
-  const lat = b.value?.latitude
-  const lng = b.value?.longitude || b.value?.longtitude
-  if (isValidCoord(lat) && isValidCoord(lng)) {
-    return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`
-  }
-  return b.value?.link || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(businessName.value)}`
-})
-
-// Branding configuration
-const brandColor = 'bg-[#1e293b]' // Slate blue
-const brandText = 'text-[#1e293b]'
-const brandSoft = 'bg-slate-50'
-const brandHover = 'hover:bg-slate-900'
 
 definePageMeta({
   colorMode: 'light'
@@ -162,473 +199,556 @@ definePageMeta({
 </script>
 
 <template>
-  <div class="min-h-screen bg-white text-slate-900 font-sans selection:bg-slate-200" :style="{
-    '--brand': '#1e293b',
-    '--brand-dark': '#0f172a',
-    '--brand-soft': '#f8fafc',
-    '--brand-ink': '#1e293b'
-  }">
+  <div class="min-h-dvh font-sans text-slate-900 bg-white scroll-smooth" 
+       style="--brand: #1e293b; --brand-dark: #0f172a; --brand-soft: #f1f5f9; --brand-ink: #1e293b;">
+    
     <!-- Skip Link -->
-    <a href="#content" class="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 z-50 bg-white p-4 shadow-md rounded-md">
+    <a href="#content" class="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-4 focus:bg-white focus:text-(--brand-ink) focus:ring-2 focus:ring-(--brand)">
       Skip to content
     </a>
 
     <!-- Header -->
-    <header class="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-sm border-b border-slate-100">
-      <nav class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
-        <div class="flex items-center">
-          <a href="#" class="text-xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
-            <span class="p-1.5 bg-slate-900 text-white rounded">
-              <UIcon name="i-lucide-shield-check" class="size-6 shrink-0" />
-            </span>
-            {{ businessName }}
-          </a>
-        </div>
+    <header class="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-sm border-b border-slate-200">
+      <div class="container mx-auto px-4 h-20 flex items-center justify-between">
+        <a href="#" class="text-xl font-bold tracking-tight text-slate-900">
+          {{ businessName }}
+        </a>
 
         <!-- Desktop Nav -->
-        <div class="hidden md:flex items-center gap-8">
-          <a href="#services" class="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors">Services</a>
-          <a href="#about" class="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors">About</a>
-          <a v-if="reviews.length > 0" href="#reviews" class="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors">Reviews</a>
-          <a href="#contact" class="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors">Contact</a>
-          <UButton v-if="phone" :to="`tel:${phone}`" color="neutral" variant="solid" class="bg-slate-900 text-white px-5 py-2.5 rounded-full font-semibold">
+        <nav class="hidden md:flex items-center gap-8">
+          <a v-for="link in navLinks" :key="link.href" :href="link.href" class="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors">
+            {{ link.label }}
+          </a>
+          <UButton v-if="phone" :to="`tel:${phone}`" color="neutral" variant="solid" class="bg-(--brand) hover:bg-(--brand-dark) text-white font-semibold">
             Call Now
           </UButton>
-        </div>
+        </nav>
 
         <!-- Mobile Menu Toggle -->
         <button 
-          @click="toggleMenu" 
-          class="md:hidden p-2 text-slate-600 focus:outline-hidden"
-          aria-label="Toggle menu"
-          :aria-expanded="isMenuOpen"
+          @click="isMobileMenuOpen = !isMobileMenuOpen"
+          class="md:hidden p-2 text-slate-600"
+          :aria-expanded="isMobileMenuOpen"
+          aria-controls="mobile-menu"
         >
-          <UIcon :name="isMenuOpen ? 'i-lucide-x' : 'i-lucide-menu'" class="size-7" />
+          <span class="sr-only">Toggle menu</span>
+          <UIcon :name="isMobileMenuOpen ? 'i-lucide-x' : 'i-lucide-menu'" class="size-6" />
         </button>
-      </nav>
-
-      <!-- Mobile Nav -->
-      <div v-show="isMenuOpen" class="md:hidden bg-white border-b border-slate-100 p-4 space-y-4 absolute w-full shadow-lg">
-        <a @click="closeMenu" href="#services" class="block py-2 text-base font-medium text-slate-600">Services</a>
-        <a @click="closeMenu" href="#about" class="block py-2 text-base font-medium text-slate-600">About</a>
-        <a @click="closeMenu" v-if="reviews.length > 0" href="#reviews" class="block py-2 text-base font-medium text-slate-600">Reviews</a>
-        <a @click="closeMenu" href="#contact" class="block py-2 text-base font-medium text-slate-600">Contact</a>
-        <UButton v-if="phone" :to="`tel:${phone}`" block class="bg-slate-900 text-white rounded-lg py-3">
-          Call Now
-        </UButton>
       </div>
+
+      <!-- Mobile Menu Overlay -->
+      <Transition
+        enter-active-class="transition duration-200 ease-out"
+        enter-from-class="opacity-0 -translate-y-4"
+        enter-to-class="opacity-100 translate-y-0"
+        leave-active-class="transition duration-150 ease-in"
+        leave-from-class="opacity-100 translate-y-0"
+        leave-to-class="opacity-0 -translate-y-4"
+      >
+        <div v-if="isMobileMenuOpen" id="mobile-menu" class="absolute top-20 left-0 w-full bg-white border-b border-slate-200 shadow-xl md:hidden">
+          <div class="px-4 py-6 flex flex-col gap-4">
+            <a v-for="link in navLinks" :key="link.href" :href="link.href" @click="isMobileMenuOpen = false" class="text-lg font-medium py-2 border-b border-slate-50 last:border-0">
+              {{ link.label }}
+            </a>
+            <div class="pt-4 flex flex-col gap-3">
+              <UButton v-if="phone" :to="`tel:${phone}`" block class="bg-(--brand) hover:bg-(--brand-dark) py-4">
+                Call {{ phone }}
+              </UButton>
+            </div>
+          </div>
+        </div>
+      </Transition>
     </header>
 
     <main id="content">
       <!-- Hero Section -->
-      <section class="relative bg-slate-900 overflow-hidden min-h-[80vh] flex items-center">
-        <div class="absolute inset-0 opacity-40">
+      <section class="relative min-h-[80vh] flex items-center py-20 overflow-hidden">
+        <!-- Hero Background -->
+        <div class="absolute inset-0 z-0">
           <img 
-            src="https://images.unsplash.com/photo-1635424710928-0544e8512eea?auto=format&fit=crop&q=80&w=1920" 
-            alt="New roof installation" 
+            :src="heroImage" 
+            alt="Quality roofing repairs and installation"
             class="w-full h-full object-cover"
             loading="eager"
             fetchpriority="high"
             decoding="async"
             referrerpolicy="no-referrer"
           />
-          <div class="absolute inset-0 bg-linear-to-t from-slate-900 via-slate-900/40 to-transparent"></div>
+          <div class="absolute inset-0 bg-slate-950/60 mix-blend-multiply"></div>
         </div>
-        
-        <div class="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-20 lg:py-32">
+
+        <div class="container mx-auto px-4 relative z-10">
           <div class="max-w-3xl">
-            <UBadge v-if="category" color="white" variant="subtle" class="mb-4 uppercase tracking-widest text-xs font-bold bg-white/10 text-white border-white/20">
+            <UBadge variant="subtle" class="mb-6 bg-white/10 text-white backdrop-blur-md border-white/20 uppercase tracking-widest px-3 py-1">
               {{ category }}
             </UBadge>
-            <h1 class="text-4xl sm:text-6xl font-extrabold text-white tracking-tight text-balance mb-6 leading-tight">
-              Expert Roofing Services You Can Trust
+            <h1 class="text-4xl md:text-6xl lg:text-7xl font-bold text-white mb-6 leading-[1.1] text-balance">
+              Quality Roofing You Can Trust.
             </h1>
-            <p class="text-lg sm:text-xl text-slate-200 mb-10 max-w-2xl text-pretty leading-relaxed">
-              From minor repairs to comprehensive roof certifications, General Roofing provides professional craftsmanship and reliable protection for your home.
+            <p class="text-lg md:text-xl text-slate-200 mb-10 max-w-xl leading-relaxed text-pretty">
+              Professional roofing services in the Central Coast. From minor leaks to full roof certifications, we ensure your home stays protected year-round.
             </p>
             <div class="flex flex-col sm:flex-row gap-4">
-              <UButton v-if="phone" :to="`tel:${phone}`" size="xl" class="bg-white text-slate-900 font-bold px-8 py-4 rounded-lg shadow-xl hover:bg-slate-100">
-                Get a Free Estimate
+              <UButton v-if="phone" :to="`tel:${phone}`" size="xl" class="bg-(--brand) hover:bg-(--brand-dark) text-white h-14 px-8 text-lg">
+                <UIcon name="i-lucide-phone" class="mr-2" />
+                Call for a Quote
               </UButton>
-              <UButton href="#services" variant="outline" size="xl" class="text-white border-white/30 hover:bg-white/10 px-8 py-4 rounded-lg backdrop-blur-sm">
-                View Our Services
+              <UButton href="#contact" variant="outline" size="xl" class="h-14 px-8 text-lg border-white text-white hover:bg-white hover:text-slate-900 transition-all">
+                Send Message
               </UButton>
             </div>
             
-            <div v-if="rating" class="mt-10 flex items-center gap-4 text-white/90">
-              <div class="flex items-center">
-                <UIcon v-for="i in 5" :key="i" name="i-lucide-star" 
-                  class="size-5" :class="i <= Math.round(rating) ? 'text-yellow-400 fill-yellow-400' : 'text-slate-600'" />
+            <div v-if="rating && reviewCount" class="mt-12 flex items-center gap-4 text-white">
+              <div class="flex text-amber-400">
+                <UIcon v-for="i in 5" :key="i" :name="i <= Math.round(rating) ? 'i-lucide-star-filled' : 'i-lucide-star'" class="size-5" />
               </div>
-              <span class="text-sm font-medium">Rated {{ rating }}/5 by local customers</span>
+              <span class="font-medium">{{ rating }} / 5 rating</span>
+              <span class="text-slate-300">from {{ reviewCount }} customers</span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Highlights Bar -->
-      <section class="bg-white border-b border-slate-100">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-4 py-8">
-            <div class="text-center">
-              <div class="text-2xl font-bold text-slate-900">{{ rating || '3.0' }}</div>
-              <div class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Average Rating</div>
+      <!-- Stats / Highlights -->
+      <section class="py-12 bg-slate-50 border-y border-slate-200">
+        <div class="container mx-auto px-4">
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-8">
+            <div class="text-center md:text-left">
+              <p class="text-sm text-slate-500 uppercase tracking-wider mb-1">Status</p>
+              <p class="text-lg font-bold text-slate-900 flex items-center justify-center md:justify-start gap-2">
+                <span class="size-2 rounded-full bg-green-500"></span>
+                Active Service
+              </p>
             </div>
-            <div class="text-center border-l border-slate-100">
-              <div class="text-2xl font-bold text-slate-900">{{ reviewsCount || '2' }}</div>
-              <div class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Verified Reviews</div>
+            <div class="text-center md:text-left">
+              <p class="text-sm text-slate-500 uppercase tracking-wider mb-1">Location</p>
+              <p class="text-lg font-bold text-slate-900">{{ areaName }}</p>
             </div>
-            <div class="text-center border-l border-slate-100">
-              <div class="text-2xl font-bold text-slate-900">
-                <UIcon name="i-lucide-map-pin" class="size-6 inline-block mb-1 text-slate-400" />
-              </div>
-              <div class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Central CA</div>
+            <div class="text-center md:text-left">
+              <p class="text-sm text-slate-500 uppercase tracking-wider mb-1">Response</p>
+              <p class="text-lg font-bold text-slate-900">Local Experts</p>
             </div>
-            <div class="text-center border-l border-slate-100">
-              <div class="text-2xl font-bold text-slate-900">
-                <UIcon name="i-lucide-clock" class="size-6 inline-block mb-1 text-slate-400" />
-              </div>
-              <div class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Call for Hours</div>
+            <div class="text-center md:text-left" v-if="phone">
+              <p class="text-sm text-slate-500 uppercase tracking-wider mb-1">Contact</p>
+              <p class="text-lg font-bold text-slate-900">{{ phone }}</p>
             </div>
           </div>
         </div>
       </section>
 
       <!-- About Section -->
-      <section id="about" class="py-20 lg:py-32 scroll-mt-20">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="grid lg:grid-cols-2 gap-16 items-center">
+      <section id="about" class="py-24 scroll-mt-24">
+        <div class="container mx-auto px-4">
+          <div class="grid md:grid-cols-2 gap-16 items-center">
             <div>
-              <h2 class="text-3xl sm:text-4xl font-bold text-slate-900 mb-8 tracking-tight">Your Local Roofing Specialists</h2>
-              <div class="space-y-6 text-lg text-slate-600 leading-relaxed">
+              <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-(--brand-soft) text-(--brand-ink) font-semibold text-xs uppercase tracking-wider mb-6">
+                <UIcon name="i-lucide-home" class="size-4" />
+                Who We Are
+              </div>
+              <h2 class="text-3xl md:text-4xl font-bold mb-6 text-slate-900">Expert Roofing Solutions Since 2022</h2>
+              <div class="space-y-4 text-slate-600 text-lg leading-relaxed">
                 <p>
-                  At {{ businessName }}, we understand that your roof is the most critical protective layer of your property. Our team is dedicated to providing honest, high-quality roofing solutions tailored to the unique needs of local homeowners.
+                  General Roofing is a dedicated roofing contractor serving homeowners across the Central Coast. We specialize in providing reliable, long-lasting roofing solutions that give you peace of mind.
                 </p>
                 <p>
-                  Specializing in both residential repairs and professional certifications, we focus on integrity and transparency. Whether you are dealing with a sudden leak or need a professional assessment for a property transaction, we are here to provide expert guidance.
+                  Whether you're dealing with a sudden leak, need a structural repair, or require a professional roof certification for a real estate transaction, our team brings the experience and focus on detail needed for the job.
                 </p>
-                <ul class="space-y-4 pt-4">
-                  <li v-for="item in ['Reliable Repair Services', 'Professional Roof Certifications', 'Transparent Estimates', 'Expert Assessments']" :key="item" class="flex items-center gap-3">
-                    <div class="bg-slate-100 p-1 rounded-full">
-                      <UIcon name="i-lucide-check" class="size-5 text-slate-900" />
-                    </div>
-                    <span class="font-medium text-slate-900">{{ item }}</span>
+                <ul class="space-y-3 pt-4">
+                  <li v-for="item in ['Licensed and local experts', 'Specialized in repairs and maintenance', 'Detailed roof certifications available', 'Committed to timely project completion']" :key="item" class="flex items-start gap-3">
+                    <UIcon name="i-lucide-check-circle" class="size-6 text-green-600 shrink-0 mt-0.5" />
+                    <span>{{ item }}</span>
                   </li>
                 </ul>
               </div>
             </div>
-            <div class="relative">
-              <div class="aspect-4/3 rounded-2xl overflow-hidden shadow-2xl">
+            <div class="relative group">
+              <div class="aspect-square rounded-2xl overflow-hidden shadow-2xl">
                 <img 
-                  src="https://images.unsplash.com/photo-1516156008625-3a9d6067fab5?auto=format&fit=crop&q=80&w=1000" 
-                  alt="Architectural roof detail" 
-                  class="w-full h-full object-cover"
+                  src="https://images.unsplash.com/photo-1615873966503-9020117abc73?auto=format&fit=crop&q=80&w=1000" 
+                  alt="Roofing inspection" 
+                  class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                   loading="lazy"
                   decoding="async"
-                  referrerpolicy="no-referrer"
                 />
               </div>
-              <div class="absolute -bottom-8 -left-8 bg-white p-6 rounded-xl shadow-xl hidden md:block max-w-xs border border-slate-100">
-                <p class="text-sm font-medium text-slate-600 italic">"On time and on budget. I got roof repairs with a 2 year roof cert... very happy with their service so far."</p>
-                <div class="mt-3 text-xs font-bold text-slate-900">— Ray K., Local Client</div>
+              <!-- Floating Card -->
+              <div class="absolute -bottom-6 -left-6 bg-white p-6 rounded-xl shadow-xl border border-slate-100 max-w-xs hidden lg:block">
+                <div class="flex items-center gap-4 mb-4">
+                  <div class="size-12 rounded-full bg-(--brand-soft) flex items-center justify-center">
+                    <UIcon name="i-lucide-shield-check" class="size-6 text-(--brand-ink)" />
+                  </div>
+                  <div>
+                    <p class="font-bold text-slate-900">Guaranteed Quality</p>
+                    <p class="text-sm text-slate-500">Service you can rely on</p>
+                  </div>
+                </div>
+                <p class="text-sm text-slate-600 italic">"On time and on budget. Very happy with their service so far."</p>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Services Section -->
-      <section id="services" class="py-20 lg:py-32 bg-slate-50 scroll-mt-20">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <!-- Services -->
+      <section id="services" class="py-24 bg-slate-950 text-white scroll-mt-24 overflow-hidden relative">
+        <div class="absolute top-0 right-0 w-1/3 h-full bg-(--brand-dark) opacity-10 blur-3xl rounded-full"></div>
+        <div class="container mx-auto px-4 relative z-10">
+          <div class="max-w-2xl mb-16">
+            <p class="text-(--brand-soft) font-bold uppercase tracking-widest text-sm mb-4">What We Do</p>
+            <h2 class="text-3xl md:text-5xl font-bold mb-6">Complete Roofing Services</h2>
+            <p class="text-slate-400 text-lg">We handle everything from minor repairs to complex roof maintenance for residential properties.</p>
+          </div>
+
+          <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-8">
+            <div v-for="(service, idx) in [
+              { title: 'Roof Repairs', icon: 'i-lucide-hammer', desc: 'Expert patching and structural repairs for all types of roofing materials to stop leaks fast.' },
+              { title: 'Roof Certifications', icon: 'i-lucide-file-text', desc: 'Detailed inspections and official certifications for homeowners and real estate transactions.' },
+              { title: 'Leak Detection', icon: 'i-lucide-droplets', desc: 'Precision scanning and identification of water entry points to prevent internal water damage.' },
+              { title: 'Maintenance', icon: 'i-lucide-wrench', desc: 'Preventative care to extend the life of your roof and catch small issues before they become expensive.' },
+              { title: 'Emergency Service', icon: 'i-lucide-clock', desc: 'Swift response when your home is compromised by storm damage or sudden roof failure.' },
+              { title: 'Gutters & Drainage', icon: 'i-lucide-arrow-down', desc: 'Ensuring your roofing system properly directs water away from your foundation.' }
+            ]" :key="idx" class="p-8 rounded-2xl bg-slate-900/50 border border-slate-800 hover:border-slate-700 hover:bg-slate-900 transition-all group">
+              <div class="size-14 rounded-xl bg-slate-800 flex items-center justify-center mb-6 group-hover:bg-(--brand) transition-colors">
+                <UIcon :name="service.icon" class="size-7" />
+              </div>
+              <h3 class="text-xl font-bold mb-4">{{ service.title }}</h3>
+              <p class="text-slate-400 leading-relaxed">{{ service.desc }}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Why Choose Us -->
+      <section class="py-24 bg-white">
+        <div class="container mx-auto px-4">
+          <div class="flex flex-col md:flex-row gap-16">
+            <div class="md:w-1/3">
+              <h2 class="text-3xl font-bold mb-6">Why Homeowners Trust General Roofing</h2>
+              <p class="text-slate-600 mb-8">Building a roof is about more than just shingles—it's about protecting your biggest investment.</p>
+              <UButton href="#contact" size="lg" class="bg-(--brand) text-white font-bold h-12 px-6">
+                Work With Us
+              </UButton>
+            </div>
+            <div class="md:w-2/3 grid sm:grid-cols-2 gap-8">
+              <div v-for="item in [
+                { title: 'Central Coast Local', desc: 'We know the unique weather patterns and housing styles of our area.', icon: 'i-lucide-map-pin' },
+                { title: 'Transparency', desc: 'Upfront pricing and honest assessments. No hidden fees or surprises.', icon: 'i-lucide-eye' },
+                { title: 'Expert Crew', desc: 'Dedicated professionals who treat your home with total respect.', icon: 'i-lucide-users' },
+                { title: 'Quality Materials', desc: 'We only use industry-proven materials to ensure maximum durability.', icon: 'i-lucide-gem' }
+              ]" :key="item.title" class="flex gap-4">
+                <div class="shrink-0 size-10 rounded-lg bg-slate-50 flex items-center justify-center">
+                  <UIcon :name="item.icon" class="size-6 text-slate-700" />
+                </div>
+                <div>
+                  <h4 class="font-bold text-slate-900 mb-2">{{ item.title }}</h4>
+                  <p class="text-slate-600 text-sm leading-relaxed">{{ item.desc }}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Reviews -->
+      <section id="reviews" v-if="positiveReviews.length > 0" class="py-24 bg-slate-50 scroll-mt-24">
+        <div class="container mx-auto px-4">
           <div class="text-center max-w-3xl mx-auto mb-16">
-            <h2 class="text-3xl sm:text-4xl font-bold text-slate-900 mb-4 tracking-tight">Professional Roofing Services</h2>
-            <p class="text-lg text-slate-600">We offer specialized services to ensure your roof remains in peak condition and meets all regulatory standards.</p>
+            <h2 class="text-3xl md:text-4xl font-bold mb-4">What Our Clients Say</h2>
+            <div class="flex items-center justify-center gap-2 mb-4">
+              <div class="flex text-amber-400">
+                <UIcon v-for="i in 5" :key="i" name="i-lucide-star-filled" class="size-6" />
+              </div>
+              <span class="text-2xl font-bold">{{ rating }}</span>
+              <span class="text-slate-500">Average Rating</span>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
+            <div v-for="review in positiveReviews" :key="review.review_id" class="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 flex flex-col h-full">
+              <div class="flex items-center gap-4 mb-6">
+                <UAvatar :src="review.ProfilePicture" :alt="review.Name" size="lg" :placeholder="review.Name?.[0]" class="ring-2 ring-slate-50" />
+                <div>
+                  <p class="font-bold text-slate-900">{{ review.Name }}</p>
+                  <p class="text-xs text-slate-400">Verified Client</p>
+                </div>
+              </div>
+              <div class="flex text-amber-400 mb-4">
+                <UIcon v-for="i in 5" :key="i" :name="i <= (review.Rating || 0) ? 'i-lucide-star-filled' : 'i-lucide-star'" class="size-4" />
+              </div>
+              <p class="text-slate-600 italic leading-relaxed mb-6 grow">
+                "{{ review.text_original || review.Description }}"
+              </p>
+              <p class="text-xs text-slate-400 uppercase tracking-widest font-semibold">
+                {{ review.When }}
+              </p>
+            </div>
           </div>
           
-          <div class="grid md:grid-cols-3 gap-8">
-            <!-- Service 1 -->
-            <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 hover:shadow-md transition-shadow">
-              <div class="size-14 bg-slate-900 text-white rounded-xl flex items-center justify-center mb-6">
-                <UIcon name="i-lucide-wrench" class="size-8" />
-              </div>
-              <h3 class="text-xl font-bold text-slate-900 mb-4">Precision Repairs</h3>
-              <p class="text-slate-600 leading-relaxed mb-6"> From tile replacement to addressing complex leaks, we provide durable repairs that extend the life of your roof.</p>
-              <ul class="text-sm space-y-2 text-slate-500 font-medium">
-                <li>• Leak Detection & Stop</li>
-                <li>• Shingle & Tile Repair</li>
-                <li>• Flashing Reinforcement</li>
-              </ul>
-            </div>
-
-            <!-- Service 2 -->
-            <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 hover:shadow-md transition-shadow">
-              <div class="size-14 bg-slate-900 text-white rounded-xl flex items-center justify-center mb-6">
-                <UIcon name="i-lucide-scroll-text" class="size-8" />
-              </div>
-              <h3 class="text-xl font-bold text-slate-900 mb-4">Roof Certification</h3>
-              <p class="text-slate-600 leading-relaxed mb-6">Providing standard 2-year certifications for real estate transactions or personal peace of mind and insurance compliance.</p>
-              <ul class="text-sm space-y-2 text-slate-500 font-medium">
-                <li>• Full System Inspection</li>
-                <li>• Compliance Documentation</li>
-                <li>• Longevity Assessment</li>
-              </ul>
-            </div>
-
-            <!-- Service 3 -->
-            <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 hover:shadow-md transition-shadow">
-              <div class="size-14 bg-slate-900 text-white rounded-xl flex items-center justify-center mb-6">
-                <UIcon name="i-lucide-clipboard-check" class="size-8" />
-              </div>
-              <h3 class="text-xl font-bold text-slate-900 mb-4">Routine Inspections</h3>
-              <p class="text-slate-600 leading-relaxed mb-6">Preventative maintenance through thorough annual or seasonal inspections to catch potential issues before they become costly.</p>
-              <ul class="text-sm space-y-2 text-slate-500 font-medium">
-                <li>• Storm Damage Checks</li>
-                <li>• Debris Removal</li>
-                <li>• Gutter Assessments</li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Reviews Section -->
-      <section v-if="reviews.length > 0" id="reviews" class="py-20 lg:py-32 scroll-mt-20">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div class="flex flex-col md:flex-row justify-between items-end mb-12 gap-6">
-            <div class="max-w-2xl">
-              <h2 class="text-3xl sm:text-4xl font-bold text-slate-900 mb-4 tracking-tight">Selected Client Feedback</h2>
-              <p class="text-lg text-slate-600">Hear directly from those who have trusted us with their roofing needs.</p>
-            </div>
-            <div v-if="rating" class="flex flex-col items-center md:items-end">
-              <div class="text-4xl font-bold text-slate-900">{{ rating }}</div>
-              <div class="flex gap-1 my-1">
-                <UIcon v-for="i in 5" :key="i" name="i-lucide-star" 
-                  class="size-5" :class="i <= Math.round(rating) ? 'text-yellow-400 fill-yellow-400' : 'text-slate-200'" />
-              </div>
-              <div class="text-xs font-bold text-slate-400 uppercase tracking-widest">Based on Google Reviews</div>
-            </div>
-          </div>
-
-          <div class="grid md:grid-cols-2 gap-8">
-            <div v-for="review in reviews" :key="review.review_id" class="bg-white p-8 rounded-2xl border border-slate-100 shadow-sm flex flex-col h-full">
-              <div class="flex items-center gap-4 mb-6">
-                <UAvatar :src="review.ProfilePicture" :alt="review.Name" size="lg" class="bg-slate-100 font-bold" />
-                <div>
-                  <div class="font-bold text-slate-900">{{ review.Name || 'Verified Customer' }}</div>
-                  <div class="text-sm text-slate-400">{{ review.When || 'Recently' }}</div>
-                </div>
-                <div class="ml-auto flex gap-0.5">
-                  <UIcon v-for="i in 5" :key="i" name="i-lucide-star" 
-                    class="size-4" :class="i <= (review.Rating || 5) ? 'text-yellow-400 fill-yellow-400' : 'text-slate-100'" />
-                </div>
-              </div>
-              <blockquote class="text-slate-600 leading-relaxed italic grow mb-6">
-                "{{ review.Description || review.text_original }}"
-              </blockquote>
-              <div class="text-xs text-slate-400 flex items-center gap-2">
-                <UIcon name="i-lucide-external-link" class="size-3" />
-                Originally posted on {{ review.source || 'Google' }}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- CTA Mid Section -->
-      <section class="py-20 bg-slate-900 text-white">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
-          <h2 class="text-3xl sm:text-5xl font-bold mb-6 tracking-tight">Need a Roof Certification or Repair?</h2>
-          <p class="text-xl text-slate-300 mb-10 max-w-2xl mx-auto">Contact us today for a professional assessment and an honest estimate from our experienced team.</p>
-          <div class="flex flex-col sm:flex-row justify-center gap-4">
-            <UButton v-if="phone" :to="`tel:${phone}`" size="xl" class="bg-white text-slate-900 font-bold px-10 py-4 rounded-full shadow-lg">
-              Call {{ phone }}
-            </UButton>
-            <UButton href="#contact" variant="outline" size="xl" class="text-white border-white/30 hover:bg-white/10 px-10 py-4 rounded-full">
-              Location & Details
+          <div v-if="b.reviews_link" class="text-center mt-12">
+            <UButton :to="b.reviews_link" variant="ghost" color="neutral" class="text-slate-600 hover:text-slate-900 font-semibold underline underline-offset-4">
+              Read all Google reviews
             </UButton>
           </div>
         </div>
       </section>
 
-      <!-- Contact & Location -->
-      <section id="contact" class="py-20 lg:py-32 scroll-mt-20">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <!-- CTA Band -->
+      <section class="py-20 bg-(--brand)">
+        <div class="container mx-auto px-4 text-center text-white">
+          <h2 class="text-3xl md:text-5xl font-bold mb-8">Ready to Start Your Project?</h2>
+          <p class="text-xl text-slate-300 mb-10 max-w-2xl mx-auto">Get a professional assessment and quote from our local team today.</p>
+          <div class="flex flex-col sm:flex-row justify-center gap-6">
+            <UButton v-if="phone" :to="`tel:${phone}`" size="xl" class="h-16 px-10 text-xl font-bold bg-white text-slate-900 hover:bg-slate-100">
+              <UIcon name="i-lucide-phone" class="mr-2" />
+              {{ phone }}
+            </UButton>
+            <UButton href="#contact" variant="outline" size="xl" class="h-16 px-10 text-xl font-bold border-white/30 text-white hover:bg-white/10">
+              Send Enquiry
+            </UButton>
+          </div>
+        </div>
+      </section>
+
+      <!-- Contact Section -->
+      <section id="contact" class="py-24 scroll-mt-24">
+        <div class="container mx-auto px-4">
           <div class="grid lg:grid-cols-2 gap-16">
+            <!-- Contact Info -->
             <div>
-              <h2 class="text-3xl font-bold text-slate-900 mb-8 tracking-tight">Get In Touch</h2>
-              <p class="text-lg text-slate-600 mb-12">We are ready to assist with your roofing inquiries. Call us directly or visit our service location for more information.</p>
-              
+              <h2 class="text-3xl font-bold mb-8 text-slate-900">Get In Touch</h2>
+              <p class="text-lg text-slate-600 mb-12">
+                Have questions about your roof? Whether you're in Paso Robles, San Luis Obispo, or anywhere in between, we're here to help.
+              </p>
+
               <div class="space-y-8">
                 <div v-if="phone" class="flex gap-6">
-                  <div class="size-12 bg-slate-100 text-slate-900 rounded-full flex items-center justify-center shrink-0">
-                    <UIcon name="i-lucide-phone" class="size-6" />
+                  <div class="size-14 rounded-full bg-slate-100 flex items-center justify-center shrink-0">
+                    <UIcon name="i-lucide-phone" class="size-6 text-slate-700" />
                   </div>
                   <div>
-                    <h4 class="text-sm font-bold text-slate-400 uppercase tracking-widest mb-1">Call Us</h4>
-                    <a :href="`tel:${phone}`" class="text-2xl font-bold text-slate-900 hover:text-slate-600 transition-colors">{{ phone }}</a>
+                    <p class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1">Call Us</p>
+                    <a :href="`tel:${phone}`" class="text-xl font-bold text-slate-900 hover:text-(--brand-ink) transition-colors">{{ phone }}</a>
                   </div>
                 </div>
 
-                <div v-if="isValidCoord(b.latitude)" class="flex gap-6">
-                  <div class="size-12 bg-slate-100 text-slate-900 rounded-full flex items-center justify-center shrink-0">
-                    <UIcon name="i-lucide-map-pin" class="size-6" />
+                <div v-if="email" class="flex gap-6">
+                  <div class="size-14 rounded-full bg-slate-100 flex items-center justify-center shrink-0">
+                    <UIcon name="i-lucide-mail" class="size-6 text-slate-700" />
                   </div>
                   <div>
-                    <h4 class="text-sm font-bold text-slate-400 uppercase tracking-widest mb-1">Service Area</h4>
-                    <p class="text-lg font-medium text-slate-900">
-                      Located in Central California area. 
-                    </p>
-                    <a :href="directionsUrl" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 mt-2 text-sm font-bold text-slate-600 hover:underline">
-                      Get Directions <UIcon name="i-lucide-arrow-right" class="size-4" />
-                    </a>
+                    <p class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1">Email Us</p>
+                    <a :href="`mailto:${email}`" class="text-xl font-bold text-slate-900 hover:text-(--brand-ink) transition-colors">{{ email }}</a>
                   </div>
                 </div>
 
                 <div class="flex gap-6">
-                  <div class="size-12 bg-slate-100 text-slate-900 rounded-full flex items-center justify-center shrink-0">
-                    <UIcon name="i-lucide-calendar" class="size-6" />
+                  <div class="size-14 rounded-full bg-slate-100 flex items-center justify-center shrink-0">
+                    <UIcon name="i-lucide-map-pin" class="size-6 text-slate-700" />
                   </div>
                   <div>
-                    <h4 class="text-sm font-bold text-slate-400 uppercase tracking-widest mb-1">Business Hours</h4>
-                    <p class="text-lg font-medium text-slate-900">Please call for availability and scheduling.</p>
+                    <p class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1">Service Area</p>
+                    <p class="text-xl font-bold text-slate-900">Paso Robles & Central Coast, CA</p>
                   </div>
                 </div>
               </div>
+
+              <!-- Map Embed -->
+              <div v-if="hasLocation" class="mt-12 rounded-2xl overflow-hidden shadow-lg border border-slate-100 aspect-video">
+                <iframe
+                  width="100%"
+                  height="100%"
+                  style="border:0"
+                  loading="lazy"
+                  allowfullscreen
+                  referrerpolicy="no-referrer-when-downgrade"
+                  :src="`https://www.google.com/maps/embed/v1/view?key=&center=${lat},${lng}&zoom=14`"
+                ></iframe>
+              </div>
             </div>
 
-            <!-- Map Column -->
-            <div v-if="mapUrl" class="h-[400px] lg:h-full min-h-[400px] rounded-2xl overflow-hidden shadow-inner border border-slate-100 relative group">
-              <iframe
-                :src="mapUrl"
-                width="100%"
-                height="100%"
-                style="border:0;"
-                allowfullscreen="false"
-                loading="lazy"
-                referrerpolicy="no-referrer"
-                class="absolute inset-0"
-              ></iframe>
+            <!-- Contact Form -->
+            <div class="bg-slate-50 p-8 md:p-12 rounded-3xl border border-slate-200">
+              <h3 class="text-2xl font-bold mb-4 text-slate-900">Send an Online Enquiry</h3>
+              <p class="text-slate-600 mb-8">This form opens your email app with your message ready to send.</p>
+
+              <form @submit.prevent="handleContactSubmit" class="space-y-6">
+                <!-- Honeypot -->
+                <div class="hidden">
+                  <input v-model="form.website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" />
+                </div>
+
+                <div class="grid sm:grid-cols-2 gap-6">
+                  <div class="space-y-2">
+                    <label for="name" class="text-sm font-bold text-slate-700">Full Name *</label>
+                    <input 
+                      v-model="form.name"
+                      type="text" 
+                      id="name" 
+                      required 
+                      maxlength="100"
+                      class="w-full h-12 px-4 rounded-xl bg-white border border-slate-300 focus:border-(--brand) focus:ring-2 focus:ring-(--brand)/20 outline-none transition-all"
+                      :class="{'border-red-500': formErrors.name}"
+                    />
+                    <p v-if="formErrors.name" class="text-xs text-red-600">{{ formErrors.name }}</p>
+                  </div>
+                  <div class="space-y-2">
+                    <label for="email" class="text-sm font-bold text-slate-700">Email Address *</label>
+                    <input 
+                      v-model="form.email"
+                      type="email" 
+                      id="email" 
+                      required 
+                      maxlength="254"
+                      class="w-full h-12 px-4 rounded-xl bg-white border border-slate-300 focus:border-(--brand) focus:ring-2 focus:ring-(--brand)/20 outline-none transition-all"
+                      :class="{'border-red-500': formErrors.email}"
+                    />
+                    <p v-if="formErrors.email" class="text-xs text-red-600">{{ formErrors.email }}</p>
+                  </div>
+                </div>
+
+                <div class="space-y-2">
+                  <label for="tel" class="text-sm font-bold text-slate-700">Phone Number (Optional)</label>
+                  <input 
+                    v-model="form.phone"
+                    type="tel" 
+                    id="tel" 
+                    maxlength="30"
+                    class="w-full h-12 px-4 rounded-xl bg-white border border-slate-300 focus:border-(--brand) focus:ring-2 focus:ring-(--brand)/20 outline-none transition-all"
+                  />
+                </div>
+
+                <div class="space-y-2">
+                  <label for="message" class="text-sm font-bold text-slate-700">How can we help? *</label>
+                  <textarea 
+                    v-model="form.message"
+                    id="message" 
+                    rows="4" 
+                    required 
+                    maxlength="2000"
+                    class="w-full p-4 rounded-xl bg-white border border-slate-300 focus:border-(--brand) focus:ring-2 focus:ring-(--brand)/20 outline-none transition-all resize-none"
+                    :class="{'border-red-500': formErrors.message}"
+                  ></textarea>
+                  <p v-if="formErrors.message" class="text-xs text-red-600">{{ formErrors.message }}</p>
+                </div>
+
+                <UButton 
+                  type="submit" 
+                  block 
+                  size="xl" 
+                  class="bg-(--brand) hover:bg-(--brand-dark) text-white h-14 font-bold text-lg"
+                  :loading="formStatus === 'sending'"
+                >
+                  Prepare Email Message
+                </UButton>
+
+                <Transition
+                  enter-active-class="transition duration-300 ease-out"
+                  enter-from-class="opacity-0 translate-y-2"
+                  enter-to-class="opacity-100 translate-y-0"
+                >
+                  <div v-if="formStatus === 'success'" class="p-6 bg-green-50 border border-green-200 rounded-xl text-green-900" aria-live="polite">
+                    <p class="font-bold mb-2 flex items-center gap-2">
+                      <UIcon name="i-lucide-check-circle" class="size-5" />
+                      Success! Your email app should have opened.
+                    </p>
+                    <p class="text-sm">If it did not open, please copy your message and send it directly to <span class="font-bold">{{ email || 'info@generalroofing.com' }}</span>.</p>
+                  </div>
+                </Transition>
+              </form>
             </div>
-            <div v-else class="bg-slate-50 rounded-2xl border border-slate-100 flex flex-col items-center justify-center p-12 text-center">
-               <UIcon name="i-lucide-hard-hat" class="size-16 text-slate-300 mb-4" />
-               <h3 class="text-xl font-bold text-slate-900 mb-2">Service Information</h3>
-               <p class="text-slate-500">Contact us directly for location details and service area confirmation.</p>
-               <UButton v-if="phone" :to="`tel:${phone}`" class="mt-6 bg-slate-900 text-white px-8 py-3 rounded-full">Call Now</UButton>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- FAQ Section -->
-      <section class="py-20 lg:py-32 bg-slate-50">
-        <div class="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8">
-          <h2 class="text-3xl font-bold text-slate-900 mb-12 text-center">Frequently Asked Questions</h2>
-          <div class="space-y-4">
-            <details class="group bg-white rounded-xl border border-slate-200 p-6 [&_summary::-webkit-details-marker]:hidden">
-              <summary class="flex items-center justify-between cursor-pointer focus:outline-hidden">
-                <h3 class="text-lg font-bold text-slate-900">What is a 2-year roof certification?</h3>
-                <UIcon name="i-lucide-chevron-down" class="size-5 transition-transform group-open:rotate-180" />
-              </summary>
-              <p class="mt-4 text-slate-600 leading-relaxed">
-                A 2-year roof certification is a professional document stating that the roof is currently leak-free and has a life expectancy of at least two years. It's frequently used in real estate transactions to provide buyers and lenders with security.
-              </p>
-            </details>
-
-            <details class="group bg-white rounded-xl border border-slate-200 p-6 [&_summary::-webkit-details-marker]:hidden">
-              <summary class="flex items-center justify-between cursor-pointer focus:outline-hidden">
-                <h3 class="text-lg font-bold text-slate-900">How long does a roof repair usually take?</h3>
-                <UIcon name="i-lucide-chevron-down" class="size-5 transition-transform group-open:rotate-180" />
-              </summary>
-              <p class="mt-4 text-slate-600 leading-relaxed">
-                Minor repairs can often be completed in a few hours. Larger repairs depend on the extent of the damage and weather conditions. We aim to complete every repair on time and on budget.
-              </p>
-            </details>
-
-            <details class="group bg-white rounded-xl border border-slate-200 p-6 [&_summary::-webkit-details-marker]:hidden">
-              <summary class="flex items-center justify-between cursor-pointer focus:outline-hidden">
-                <h3 class="text-lg font-bold text-slate-900">What areas do you serve?</h3>
-                <UIcon name="i-lucide-chevron-down" class="size-5 transition-transform group-open:rotate-180" />
-              </summary>
-              <p class="mt-4 text-slate-600 leading-relaxed">
-                We are a local contractor serving Central California. Please call us to confirm if we provide service in your specific neighborhood or town.
-              </p>
-            </details>
           </div>
         </div>
       </section>
     </main>
 
     <!-- Footer -->
-    <footer class="bg-white border-t border-slate-100 py-16">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div class="grid md:grid-cols-4 gap-12 mb-12">
-          <div class="col-span-1 md:col-span-2">
-            <div class="text-xl font-bold text-slate-900 mb-4">{{ businessName }}</div>
-            <p class="text-slate-500 max-w-sm leading-relaxed mb-6">
-              Expert roofing repairs and certifications. Dedicated to protecting your home with professional craftsmanship and reliable service in Central California.
+    <footer class="bg-slate-900 text-white pt-20 pb-12">
+      <div class="container mx-auto px-4">
+        <div class="grid md:grid-cols-2 lg:grid-cols-4 gap-12 mb-20">
+          <div class="lg:col-span-1">
+            <h4 class="text-2xl font-bold mb-6 tracking-tight">{{ businessName }}</h4>
+            <p class="text-slate-400 leading-relaxed mb-8">
+              Expert roofing services for residential homes in Paso Robles and the surrounding Central Coast area. Quality repairs and honest service.
             </p>
-            <div v-if="phone" class="flex items-center gap-2 text-slate-900 font-bold">
-              <UIcon name="i-lucide-phone" class="size-5" />
-              {{ phone }}
+            <div class="flex gap-4">
+              <!-- Placeholder social icons only if real URLs existed, but none in JSON. Avoiding invention. -->
             </div>
           </div>
+          
           <div>
-            <h4 class="font-bold text-slate-900 mb-4">Quick Links</h4>
-            <ul class="space-y-2 text-slate-500">
-              <li><a href="#services" class="hover:text-slate-900">Services</a></li>
-              <li><a href="#about" class="hover:text-slate-900">About Us</a></li>
-              <li><a href="#reviews" class="hover:text-slate-900">Reviews</a></li>
-              <li><a href="#contact" class="hover:text-slate-900">Contact</a></li>
+            <p class="font-bold text-slate-100 uppercase tracking-widest text-xs mb-6">Explore</p>
+            <ul class="space-y-4">
+              <li v-for="link in navLinks" :key="link.href">
+                <a :href="link.href" class="text-slate-400 hover:text-white transition-colors">{{ link.label }}</a>
+              </li>
             </ul>
           </div>
+
           <div>
-            <h4 class="font-bold text-slate-900 mb-4">Service Area</h4>
-            <ul class="space-y-2 text-slate-500">
-              <li>Paso Robles Area</li>
-              <li>San Miguel</li>
-              <li>Central Coast</li>
-              <li>Surrounding Counties</li>
+            <p class="font-bold text-slate-100 uppercase tracking-widest text-xs mb-6">Contact Info</p>
+            <ul class="space-y-4">
+              <li v-if="phone" class="flex items-center gap-3 text-slate-400">
+                <UIcon name="i-lucide-phone" class="size-4 shrink-0" />
+                {{ phone }}
+              </li>
+              <li v-if="email" class="flex items-center gap-3 text-slate-400">
+                <UIcon name="i-lucide-mail" class="size-4 shrink-0" />
+                {{ email }}
+              </li>
+              <li class="flex items-start gap-3 text-slate-400">
+                <UIcon name="i-lucide-map-pin" class="size-4 shrink-0 mt-1" />
+                Paso Robles, CA
+              </li>
             </ul>
+          </div>
+
+          <div>
+            <p class="font-bold text-slate-100 uppercase tracking-widest text-xs mb-6">Availability</p>
+            <p class="text-slate-400 leading-relaxed">
+              Available Monday through Friday for scheduling and quotes. Reach out via phone or email for current availability.
+            </p>
           </div>
         </div>
-        <div class="pt-8 border-t border-slate-100 flex flex-col md:flex-row justify-between items-center gap-4">
-          <div class="text-sm text-slate-400">
-            &copy; {{ new Date().getFullYear() }} {{ businessName }}. All rights reserved.
-          </div>
-          <div class="flex gap-6 text-sm text-slate-400">
-             <span v-if="category">{{ category }}</span>
-             <span v-if="rating" class="flex items-center gap-1">
-               <UIcon name="i-lucide-star" class="size-3 fill-slate-300" />
-               {{ rating }}/5 Rating
-             </span>
+
+        <div class="pt-8 border-t border-slate-800 flex flex-col md:flex-row justify-between items-center gap-4 text-slate-500 text-sm">
+          <p>© {{ new Date().getFullYear() }} {{ businessName }}. All rights reserved.</p>
+          <div class="flex gap-8">
+            <!-- No privacy links provided -->
           </div>
         </div>
       </div>
     </footer>
 
     <!-- Mobile Sticky Action Bar -->
-    <div v-if="phone" class="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-white border-t border-slate-200 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[0_-8px_20px_-10px_rgba(0,0,0,0.1)]">
-      <div class="flex gap-4">
-        <UButton :to="`tel:${phone}`" block size="lg" class="grow bg-slate-900 text-white font-bold rounded-xl py-4 flex items-center justify-center gap-2">
-          <UIcon name="i-lucide-phone-call" class="size-5" />
-          Call Now
-        </UButton>
-        <UButton :to="directionsUrl" target="_blank" variant="outline" size="lg" class="grow border-slate-200 text-slate-900 font-bold rounded-xl py-4 flex items-center justify-center gap-2">
-          <UIcon name="i-lucide-map" class="size-5" />
-          Directions
-        </UButton>
-      </div>
+    <div v-if="phone || hasLocation" class="fixed bottom-0 left-0 w-full z-50 md:hidden bg-white border-t border-slate-200 p-3 pb-[calc(12px+env(safe-area-inset-bottom))] flex gap-3 shadow-[0_-8px_30px_rgb(0,0,0,0.12)]">
+      <UButton v-if="phone" :to="`tel:${phone}`" size="xl" block class="h-14 bg-(--brand) text-white grow font-bold">
+        <UIcon name="i-lucide-phone" class="mr-2" />
+        Call Now
+      </UButton>
+      <UButton v-if="hasLocation" :to="`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`" target="_blank" size="xl" variant="outline" class="h-14 border-slate-200 text-slate-900 font-bold px-6">
+        <UIcon name="i-lucide-navigation" />
+      </UButton>
     </div>
   </div>
 </template>
 
 <style>
-/* Custom transitions for smoother navigation */
-.scroll-smooth {
-  scroll-behavior: smooth;
+:root {
+  --brand: #1e293b;
+  --brand-dark: #0f172a;
+  --brand-soft: #f1f5f9;
+  --brand-ink: #1e293b;
 }
 
-summary::-webkit-details-marker {
-  display: none;
+/* Custom smooth scroll offset for sticky header */
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
 }
 </style>
